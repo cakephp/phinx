@@ -166,6 +166,55 @@ This can be used to prevent the migration from being executed at this time. It a
 returns true by default. You can override it in your custom ``AbstractMigration``
 implementation.
 
+Opting Out of Transactions
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Phinx normally wraps each migration in a transaction when the database adapter
+supports transactions. Some database operations, such as PostgreSQL's
+``CREATE INDEX CONCURRENTLY`` and ``DROP INDEX CONCURRENTLY``, are not allowed
+inside a transaction block.
+
+Implement the ``NonTransactionalMigrationInterface`` marker interface to
+disable the automatic transaction for a single migration. For example:
+
+.. code-block:: php
+
+        <?php
+
+        use Phinx\Migration\AbstractMigration;
+        use Phinx\Migration\NonTransactionalMigrationInterface;
+
+        class AddEventsDateIndex extends AbstractMigration implements NonTransactionalMigrationInterface
+        {
+            public function up(): void
+            {
+                $this->execute('DROP INDEX CONCURRENTLY IF EXISTS events_date_idx');
+                $this->execute('CREATE INDEX CONCURRENTLY events_date_idx ON events (date)');
+            }
+
+            public function down(): void
+            {
+                $this->execute('DROP INDEX CONCURRENTLY IF EXISTS events_date_idx');
+            }
+        }
+
+This applies to ``up()``, ``down()``, and both directions of ``change()``.
+Existing migrations and seeders retain their default transaction behavior.
+
+.. warning::
+
+    Without a transaction, schema changes and the migration log are not
+    atomic. If the migration fails, changes may remain even though Phinx
+    has not recorded the migration as applied. Make these migrations safe
+    to retry, and check the database state after a failure.
+
+    For example, PostgreSQL may leave an invalid index after an interrupted
+    concurrent build. ``CREATE INDEX CONCURRENTLY IF NOT EXISTS`` alone
+    will skip that invalid index because its name already exists. The
+    example above drops an index with the migration's own name first so
+    the build can be retried. Ensure the chosen index name is exclusive
+    to the migration, or inspect index validity before rebuilding.
+
 Executing Queries
 -----------------
 
