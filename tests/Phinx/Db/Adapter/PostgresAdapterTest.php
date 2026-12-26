@@ -14,6 +14,10 @@ use Phinx\Db\Adapter\PostgresAdapter;
 use Phinx\Db\Adapter\UnsupportedColumnTypeException;
 use Phinx\Db\Table;
 use Phinx\Db\Table\Column;
+use Phinx\Migration\AbstractMigration;
+use Phinx\Migration\Manager\Environment;
+use Phinx\Migration\MigrationInterface;
+use Phinx\Migration\NonTransactionalMigrationInterface;
 use Phinx\Util\Literal;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -81,6 +85,38 @@ class PostgresAdapterTest extends TestCase
     private function usingPostgres10(): bool
     {
         return version_compare($this->adapter->getConnection()->getAttribute(PDO::ATTR_SERVER_VERSION), '10.0.0', '>=');
+    }
+
+    public function testConcurrentIndexMigrationWithoutTransaction(): void
+    {
+        $this->adapter->execute('CREATE TABLE events (id INTEGER)');
+        $environment = new Environment('test', []);
+        $environment->setAdapter($this->adapter);
+
+        $migration = new class ('test', 20260924000000) extends AbstractMigration implements NonTransactionalMigrationInterface {
+            public function getName(): string
+            {
+                return 'ConcurrentIndexMigration';
+            }
+
+            public function up(): void
+            {
+                $this->execute('CREATE INDEX CONCURRENTLY events_id_idx ON events (id)');
+            }
+
+            public function down(): void
+            {
+                $this->execute('DROP INDEX CONCURRENTLY events_id_idx');
+            }
+        };
+
+        $environment->executeMigration($migration);
+        $this->assertTrue($this->adapter->hasIndexByName('events', 'events_id_idx'));
+        $this->assertSame(1, (int)$this->adapter->fetchRow('SELECT COUNT(*) AS count FROM phinxlog')['count']);
+
+        $environment->executeMigration($migration, MigrationInterface::DOWN);
+        $this->assertFalse($this->adapter->hasIndexByName('events', 'events_id_idx'));
+        $this->assertSame(0, (int)$this->adapter->fetchRow('SELECT COUNT(*) AS count FROM phinxlog')['count']);
     }
 
     public function testConnection()

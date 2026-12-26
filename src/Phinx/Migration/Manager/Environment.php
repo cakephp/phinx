@@ -12,6 +12,7 @@ use PDO;
 use Phinx\Db\Adapter\AdapterFactory;
 use Phinx\Db\Adapter\AdapterInterface;
 use Phinx\Migration\MigrationInterface;
+use Phinx\Migration\NonTransactionalMigrationInterface;
 use Phinx\Seed\SeedInterface;
 use RuntimeException;
 use Symfony\Component\Console\Input\InputInterface;
@@ -86,8 +87,10 @@ class Environment
             $migration->{MigrationInterface::INIT}();
         }
 
-        // begin the transaction if the adapter supports it
-        if ($this->getAdapter()->hasTransactions()) {
+        // begin the transaction if the adapter supports it and the migration has not opted out
+        $nonTransactional = $migration instanceof NonTransactionalMigrationInterface;
+        $transactional = $this->getAdapter()->hasTransactions() && !$nonTransactional;
+        if ($transactional) {
             $this->getAdapter()->beginTransaction();
         }
 
@@ -121,13 +124,20 @@ class Environment
             }
         }
 
+        // Without an automatic transaction, bookkeeping cannot be rolled back if a check fails.
+        if ($nonTransactional) {
+            $migration->postFlightCheck();
+        }
+
         // Record it in the database
         $this->getAdapter()->migrated($migration, $direction, date('Y-m-d H:i:s', $startTime), date('Y-m-d H:i:s', time()));
 
-        $migration->postFlightCheck();
+        if (!$nonTransactional) {
+            $migration->postFlightCheck();
+        }
 
-        // commit the transaction if the adapter supports it
-        if ($this->getAdapter()->hasTransactions()) {
+        // commit only if we started the automatic transaction
+        if ($transactional) {
             $this->getAdapter()->commitTransaction();
         }
     }
