@@ -506,30 +506,34 @@ class SQLiteAdapter extends PdoAdapter
      */
     protected function getChangePrimaryKeyInstructions(Table $table, $newColumns): AlterInstructions
     {
-        $instructions = new AlterInstructions();
-
-        // Drop the existing primary key
-        $primaryKey = $this->getPrimaryKey($table->getName());
-        if (!empty($primaryKey)) {
-            $instructions->merge(
-                // FIXME: array access is a hack to make this incomplete implementation work with a correct getPrimaryKey implementation
-                $this->getDropPrimaryKeyInstructions($table, $primaryKey[0]),
-            );
+        if (!empty($newColumns) && !is_string($newColumns)) {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid value for primary key: %s',
+                json_encode($newColumns),
+            ));
         }
 
-        // Add the primary key(s)
-        if (!empty($newColumns)) {
-            if (!is_string($newColumns)) {
-                throw new InvalidArgumentException(sprintf(
-                    'Invalid value for primary key: %s',
-                    json_encode($newColumns),
-                ));
+        $instructions = new AlterInstructions();
+        // An earlier action in the same batch can change the primary key.
+        $instructions->addPostStep(function (array $state) use ($table, $newColumns): array {
+            $tableName = $table->getName();
+            $primaryKey = $this->getPrimaryKey($tableName);
+            if (count($primaryKey) === 1 && !empty($newColumns) && strcasecmp($primaryKey[0], $newColumns) === 0) {
+                return $state;
             }
 
-            $instructions->merge(
-                $this->getAddPrimaryKeyInstructions($table, $newColumns),
-            );
-        }
+            $change = new AlterInstructions();
+            if (!empty($primaryKey)) {
+                // A single drop step removes either an inline or a table-level key constraint.
+                $change->merge($this->getDropPrimaryKeyInstructions($table, $primaryKey[0]));
+            }
+            if (!empty($newColumns)) {
+                $change->merge($this->getAddPrimaryKeyInstructions($table, $newColumns));
+            }
+            parent::executeAlterSteps($tableName, $change);
+
+            return $state;
+        });
 
         return $instructions;
     }
@@ -1582,16 +1586,8 @@ PCRE_PATTERN;
 
             $sql = $state['createSQL'];
 
-            if (preg_match($matchPattern, $state['createSQL'], $matches)) {
-                if (isset($matches[2])) {
-                    if ($matches[2] === 'INTEGER') {
-                        $replace = '$1 INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT';
-                    } else {
-                        $replace = '$1 $2 NOT NULL PRIMARY KEY';
-                    }
-
-                    $sql = preg_replace($matchPattern, $replace, $state['createSQL'], 1);
-                }
+            if (preg_match($matchPattern, $sql)) {
+                $sql = preg_replace($matchPattern, '$1 $2 NOT NULL PRIMARY KEY', $sql, 1);
             }
 
             $this->execute($sql);
