@@ -384,6 +384,8 @@ class SQLiteAdapterTest extends TestCase
             ->save();
 
         $this->assertTrue($this->adapter->hasPrimaryKey('table1', ['column1']));
+        $row = $this->adapter->fetchRow("SELECT sql FROM sqlite_master WHERE name = 'table1'");
+        $this->assertStringNotContainsString('AUTOINCREMENT', $row['sql']);
     }
 
     public function testChangePrimaryKey()
@@ -400,6 +402,69 @@ class SQLiteAdapterTest extends TestCase
 
         $this->assertFalse($this->adapter->hasPrimaryKey('table1', ['column1']));
         $this->assertTrue($this->adapter->hasPrimaryKey('table1', ['column2']));
+        $row = $this->adapter->fetchRow("SELECT sql FROM sqlite_master WHERE name = 'table1'");
+        $this->assertStringNotContainsString('AUTOINCREMENT', $row['sql']);
+    }
+
+    public function testChangePrimaryKeyFromAutoIncrementingId()
+    {
+        $table = new Table('table1', [], $this->adapter);
+        $table->addColumn('replacement id', 'integer')->create();
+        $this->adapter->execute('INSERT INTO table1 (`replacement id`) VALUES (12)');
+
+        $table->changePrimaryKey('replacement id')->update();
+
+        $this->assertTrue($this->adapter->hasPrimaryKey('table1', ['replacement id']));
+        $this->assertFalse($this->adapter->hasPrimaryKey('table1', ['id']));
+        $row = $this->adapter->fetchRow("SELECT sql FROM sqlite_master WHERE name = 'table1'");
+        $this->assertStringNotContainsString('AUTOINCREMENT', $row['sql']);
+        $row = $this->adapter->fetchRow('SELECT id, `replacement id` FROM table1');
+        $this->assertSame(1, $row['id']);
+        $this->assertSame(12, $row['replacement id']);
+
+        $this->adapter->execute('DELETE FROM table1');
+        $this->adapter->execute('INSERT INTO table1 (id) VALUES (2)');
+        $row = $this->adapter->fetchRow('SELECT rowid AS row_id, `replacement id` FROM table1');
+        $this->assertSame(1, $row['row_id']);
+        $this->assertSame(1, $row['replacement id']);
+    }
+
+    public function testChangePrimaryKeyToExistingAutoIncrementingId()
+    {
+        $table = new Table('table1', [], $this->adapter);
+        $table->addColumn('value', 'string')->create();
+        $this->adapter->execute("INSERT INTO table1 (value) VALUES ('deleted')");
+        $this->adapter->execute('DELETE FROM table1');
+
+        $table->changePrimaryKey('ID')->update();
+
+        $this->assertTrue($this->adapter->hasPrimaryKey('table1', ['id']));
+        $row = $this->adapter->fetchRow("SELECT sql FROM sqlite_master WHERE name = 'table1'");
+        $this->assertStringContainsString('AUTOINCREMENT', $row['sql']);
+        $this->adapter->execute("INSERT INTO table1 (value) VALUES ('saved')");
+        $row = $this->adapter->fetchRow('SELECT id FROM table1');
+        $this->assertSame(2, $row['id']);
+    }
+
+    public function testChangePrimaryKeyAfterDroppingItInTheSameUpdate()
+    {
+        $table = new Table('table1', [], $this->adapter);
+        $table->create();
+
+        $table->changePrimaryKey(null)->changePrimaryKey('id')->update();
+
+        $this->assertTrue($this->adapter->hasPrimaryKey('table1', ['id']));
+    }
+
+    public function testChangePrimaryKeyAfterReplacingItInTheSameUpdate()
+    {
+        $table = new Table('table1', [], $this->adapter);
+        $table->addColumn('other_id', 'integer')->create();
+
+        $table->changePrimaryKey('other_id')->changePrimaryKey('id')->update();
+
+        $this->assertTrue($this->adapter->hasPrimaryKey('table1', ['id']));
+        $this->assertFalse($this->adapter->hasPrimaryKey('table1', ['other_id']));
     }
 
     public function testChangePrimaryKeyNonInteger()
